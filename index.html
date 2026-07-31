@@ -285,8 +285,16 @@
   .hist-cat[open] summary{border-radius:9px 9px 0 0}
   .hist-body{border:1px solid var(--line);border-top:0;border-radius:0 0 9px 9px;padding:8px}
   .hist-item{display:flex;gap:8px;align-items:center;padding:4px 0}
-  .hist-item input{font-size:14px;padding:8px 10px}
+  .hist-item input[type=text]{font-size:14px;padding:8px 10px}
   .hist-item button{background:none;border:0;color:var(--danger);font-size:12px;cursor:pointer;padding:6px}
+  .hist-ck,.hist-ckall{flex:0 0 auto;width:22px;height:22px;min-width:22px;margin:0;padding:0;border-radius:4px;accent-color:var(--navy)}
+  .hist-add{display:flex;gap:8px;padding:2px 0 8px}
+  .hist-add input{flex:1;font-size:14px;padding:8px 10px}
+  .hist-add button{background:var(--accent);color:#fff;border:0;border-radius:9px;padding:0 16px;font-size:14px;font-weight:600;cursor:pointer;white-space:nowrap}
+  .hist-tools{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 2px 6px;border-bottom:1px solid var(--line)}
+  .hist-all{display:flex;align-items:center;gap:7px;font-size:13px;color:var(--sub);cursor:pointer;user-select:none}
+  .hist-bulk{background:var(--danger);color:#fff;border:0;border-radius:9px;padding:8px 12px;font-size:13px;font-weight:600;cursor:pointer;white-space:nowrap}
+  .hist-bulk:disabled{background:#cfd6df;cursor:default}
   .empty{color:var(--sub);font-size:13px;padding:8px 4px}
 
   /* 進捗（歩掛り）グラフ */
@@ -1708,28 +1716,123 @@ function renderSettings(){
   });
 
   // 履歴
+  renderHistArea();
+}
+
+/* ------------------------------------------------------------
+   履歴の編集・削除（複数選択削除／候補の追加）
+   画面全体を作り直さず、行だけをDOMで足し引きするので
+   カテゴリが畳まれたりスクロールが飛んだりしない
+   ------------------------------------------------------------ */
+function histItemHtml(v){
+  return `<div class="hist-item">
+      <input type="checkbox" class="hist-ck">
+      <input type="text" class="hist-val" value="${esc(v)}">
+      <button type="button" class="hist-del">削除</button>
+    </div>`;
+}
+
+function renderHistArea(){
   const histArea = document.getElementById("histArea");
   histArea.innerHTML = Object.keys(HISTORY_LABELS).map(cat=>{
     const arr = store.history[cat]||[];
     return `<details class="hist-cat">
-      <summary>${HISTORY_LABELS[cat]}<span>${arr.length}件</span></summary>
+      <summary>${HISTORY_LABELS[cat]}<span class="hist-count">${arr.length}件</span></summary>
       <div class="hist-body" data-hist="${cat}">
-        ${arr.length? arr.map((v,i)=>`
-          <div class="hist-item">
-            <input type="text" value="${esc(v)}" data-hi="${i}">
-            <button data-hd="${i}">削除</button>
-          </div>`).join("") : `<div class="empty">履歴はありません</div>`}
+        <div class="hist-add">
+          <input type="text" class="hist-new" placeholder="${HISTORY_LABELS[cat]}を追加">
+          <button type="button" class="hist-add-btn">追加</button>
+        </div>
+        <div class="hist-tools">
+          <label class="hist-all"><input type="checkbox" class="hist-ckall">全選択</label>
+          <button type="button" class="hist-bulk" disabled>選択削除</button>
+        </div>
+        <div class="hist-list">${arr.map(v=>histItemHtml(v)).join("")}</div>
+        <div class="empty hist-empty"${arr.length?' style="display:none"':''}>履歴はありません</div>
       </div>
     </details>`;
   }).join("");
-  histArea.querySelectorAll("[data-hist]").forEach(body=>{
-    const cat = body.getAttribute("data-hist");
-    body.querySelectorAll("[data-hi]").forEach(inp=>{
-      inp.addEventListener("change", e=>{ store.history[cat][+inp.getAttribute("data-hi")]=e.target.value.trim(); saveStore(); });
-    });
-    body.querySelectorAll("[data-hd]").forEach(b=>{
-      b.addEventListener("click", ()=>{ store.history[cat].splice(+b.getAttribute("data-hd"),1); saveStore(); renderSettings(); });
-    });
+  histArea.querySelectorAll(".hist-body").forEach(body=> histRefresh(body));
+  bindHistArea();
+}
+
+/* 画面の内容を store に反映し、件数・ボタン状態を更新 */
+function histRefresh(body){
+  const cat = body.getAttribute("data-hist");
+  const vals = [...body.querySelectorAll(".hist-val")].map(i=>i.value.trim());
+  store.history[cat] = vals;
+  saveStore();
+  body.parentElement.querySelector(".hist-count").textContent = vals.length + "件";
+  body.querySelector(".hist-empty").style.display = vals.length ? "none" : "";
+  const cks = [...body.querySelectorAll(".hist-ck")];
+  const sel = cks.filter(c=>c.checked).length;
+  const bulk = body.querySelector(".hist-bulk");
+  bulk.disabled = (sel === 0);
+  bulk.textContent = sel ? `選択した${sel}件を削除` : "選択削除";
+  body.querySelector(".hist-ckall").checked = (cks.length>0 && sel===cks.length);
+}
+
+/* 候補を追加（先頭に入れる＝次回から変換候補に出る） */
+function histAdd(body){
+  const inp = body.querySelector(".hist-new");
+  const v = inp.value.trim();
+  if(!v){ inp.focus(); return; }
+  const dup = [...body.querySelectorAll(".hist-val")].some(i=> i.value.trim()===v);
+  if(dup){ toast("すでに登録されています"); inp.select(); return; }
+  body.querySelector(".hist-list").insertAdjacentHTML("afterbegin", histItemHtml(v));
+  inp.value = "";
+  histRefresh(body);
+  toast("追加しました");
+}
+
+let histBound = false;
+function bindHistArea(){
+  if(histBound) return;
+  histBound = true;
+  const histArea = document.getElementById("histArea");
+
+  histArea.addEventListener("click", e=>{
+    const body = e.target.closest(".hist-body");
+    if(!body) return;
+    if(e.target.classList.contains("hist-add-btn")){ histAdd(body); return; }
+    if(e.target.classList.contains("hist-del")){
+      e.target.closest(".hist-item").remove();
+      histRefresh(body);
+      return;
+    }
+    if(e.target.classList.contains("hist-bulk")){
+      const targets = [...body.querySelectorAll(".hist-item")].filter(it=> it.querySelector(".hist-ck").checked);
+      if(!targets.length) return;
+      if(!confirm(`選択した${targets.length}件を削除します。よろしいですか？`)) return;
+      targets.forEach(t=> t.remove());
+      histRefresh(body);
+      toast(`${targets.length}件を削除しました`);
+      return;
+    }
+  });
+
+  histArea.addEventListener("change", e=>{
+    const body = e.target.closest(".hist-body");
+    if(!body) return;
+    if(e.target.classList.contains("hist-ckall")){
+      body.querySelectorAll(".hist-ck").forEach(c=>{ c.checked = e.target.checked; });
+      histRefresh(body);
+      return;
+    }
+    if(e.target.classList.contains("hist-ck")){ histRefresh(body); return; }
+    if(e.target.classList.contains("hist-val")){
+      if(!e.target.value.trim()) e.target.closest(".hist-item").remove();
+      histRefresh(body);
+      return;
+    }
+  });
+
+  histArea.addEventListener("keydown", e=>{
+    if(e.key==="Enter" && e.target.classList.contains("hist-new")){
+      e.preventDefault();
+      const body = e.target.closest(".hist-body");
+      if(body) histAdd(body);
+    }
   });
 }
 
