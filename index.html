@@ -319,11 +319,16 @@
     border-radius:10px;padding:13px;font-size:15px;font-weight:700;font-family:inherit;cursor:pointer;
   }
   .admin-btn:active{background:var(--navy-soft)}
-  .std-row{display:grid;grid-template-columns:1fr 92px 44px;gap:8px;align-items:center;margin-bottom:8px}
+  .std-row{display:grid;grid-template-columns:1fr 74px 40px 40px;gap:6px;align-items:center;margin-bottom:8px}
   .std-row input{font-size:14px;padding:9px 10px}
   .std-row input[type=number]{text-align:right;font-variant-numeric:tabular-nums}
   .std-row button{background:none;border:0;color:var(--danger);font-size:13px;cursor:pointer;padding:6px 0}
-  .std-head{display:grid;grid-template-columns:1fr 92px 44px;gap:8px;font-size:11px;color:var(--sub);margin-bottom:4px}
+  .std-head{display:grid;grid-template-columns:1fr 74px 40px 40px;gap:6px;font-size:11px;color:var(--sub);margin-bottom:4px}
+  .std-row .std-fin{color:var(--sub)}
+  .std-row.std-done{opacity:.6}
+  .std-row.std-done input[type=text]{text-decoration:line-through}
+  .std-row.std-done .std-fin{color:var(--navy);font-weight:700;opacity:1}
+  .std-note{font-size:11px;color:var(--sub);margin:6px 0 0;line-height:1.5}
   .admin-save{
     width:100%;background:var(--navy);color:#fff;border:0;border-radius:10px;padding:13px;
     font-size:15px;font-weight:700;font-family:inherit;cursor:pointer;margin-top:6px;
@@ -498,8 +503,8 @@
 
     <div class="set-section">
       <h3>標準人工数（歩掛り）の設定</h3>
-      <div style="font-size:12px;color:var(--sub);margin-bottom:8px">現場ごとの標準人工数（人工単位）を設定します。進捗グラフの100%基準になります。</div>
-      <div class="std-head"><span>現場名</span><span>標準人工数</span><span></span></div>
+      <div style="font-size:12px;color:var(--sub);margin-bottom:8px">現場ごとの標準人工数（人工単位）を設定します。進捗グラフの100%基準になります。「完了」を押した現場は、保存すると一覧から見えなくなります（データは残ります）。</div>
+      <div class="std-head"><span>現場名</span><span>標準人工数</span><span></span><span></span></div>
       <div id="stdList"><div class="empty">読み込み中…</div></div>
       <div class="add-line">
         <input type="text" id="newStdSite" placeholder="現場名を追加">
@@ -1470,7 +1475,7 @@ function fillAdmNinku(){
 }
 
 /* --- 標準値の編集 --- */
-let stdItems = [];   // [{site, std}]
+let stdItems = [];   // [{site, std, status}]  status が「完了」の現場は一覧に表示しない
 
 async function loadStandards(){
   const list = document.getElementById("stdList");
@@ -1486,23 +1491,61 @@ async function loadStandards(){
   }
 }
 
+function isDone(it){ return String(it.status||"").trim() === "完了"; }
+
 function renderStandards(){
   const list = document.getElementById("stdList");
-  if(stdItems.length === 0){
-    list.innerHTML = `<div class="empty">現場が登録されていません。下の欄から追加してください。</div>`;
+  // 「完了」の現場は一覧に出さない。ただし、この画面で完了にしたばかりの行（_pending）は
+  // 押し間違いを取り消せるように、保存するまで残して表示する
+  const shown = stdItems.map((it,i)=>({it:it, i:i}))
+                        .filter(o => !isDone(o.it) || o.it._pending);
+  const hiddenCount = stdItems.length - shown.length;
+
+  if(shown.length === 0){
+    list.innerHTML = hiddenCount > 0
+      ? `<div class="empty">稼働中の現場はありません（完了 ${hiddenCount} 件は非表示）。下の欄から追加してください。</div>`
+      : `<div class="empty">現場が登録されていません。下の欄から追加してください。</div>`;
     return;
   }
-  list.innerHTML = stdItems.map((it,i)=>`
-    <div class="std-row">
+
+  list.innerHTML = shown.map(o=>{
+    const it = o.it, i = o.i;
+    const pending = !!it._pending;
+    return `
+    <div class="std-row${pending ? " std-done" : ""}">
       <input type="text" value="${esc(it.site)}" data-std-site="${i}">
       <input type="number" inputmode="decimal" step="0.5" min="0" value="${it.std||""}" placeholder="0" data-std-val="${i}">
+      <button class="std-fin" data-std-fin="${i}">${pending ? "戻す" : "完了"}</button>
       <button data-std-del="${i}">削除</button>
-    </div>`).join("");
+    </div>`;
+  }).join("")
+  + (hiddenCount > 0
+      ? `<div class="std-note">完了した現場 ${hiddenCount} 件は表示していません。データはスプレッドシートの「現場マスタ」に残っています。</div>`
+      : "")
+  + (shown.some(o=>o.it._pending)
+      ? `<div class="std-note">取り消し線の現場は、保存すると一覧から見えなくなります。やめる場合は「戻す」を押してください。</div>`
+      : "");
+
   list.querySelectorAll("[data-std-site]").forEach(inp=>{
     inp.addEventListener("change", ()=>{ stdItems[+inp.getAttribute("data-std-site")].site = inp.value.trim(); });
   });
   list.querySelectorAll("[data-std-val]").forEach(inp=>{
     inp.addEventListener("change", ()=>{ stdItems[+inp.getAttribute("data-std-val")].std = parseFloat(inp.value)||0; });
+  });
+  list.querySelectorAll("[data-std-fin]").forEach(b=>{
+    b.addEventListener("click", ()=>{
+      const it = stdItems[+b.getAttribute("data-std-fin")];
+      if(it._pending){                       // 「戻す」
+        it.status = it._prevStatus || "";
+        it._pending = false;
+        delete it._prevStatus;
+      }else{                                 // 「完了」
+        it._prevStatus = String(it.status||"");
+        it.status = "完了";
+        it._pending = true;
+      }
+      renderStandards();
+    });
   });
   list.querySelectorAll("[data-std-del]").forEach(b=>{
     b.addEventListener("click", ()=>{ stdItems.splice(+b.getAttribute("data-std-del"),1); renderStandards(); });
@@ -1512,8 +1555,12 @@ function renderStandards(){
 document.getElementById("addStd").addEventListener("click", ()=>{
   const inp = document.getElementById("newStdSite");
   const v = inp.value.trim(); if(!v) return;
-  if(stdItems.some(it=>it.site===v)){ toast("同じ現場名がすでにあります"); return; }
-  stdItems.push({site:v, std:0});
+  const dup = stdItems.find(it=>it.site===v);
+  if(dup){
+    toast(isDone(dup) ? "その現場は「完了」として登録済みです" : "同じ現場名がすでにあります");
+    return;
+  }
+  stdItems.push({site:v, std:0, status:""});
   inp.value = "";
   renderStandards();
 });
@@ -1526,7 +1573,11 @@ document.getElementById("saveStd").addEventListener("click", async ()=>{
       method: "POST",
       mode: "no-cors",
       headers: {"Content-Type": "text/plain;charset=utf-8"},
-      body: JSON.stringify({mode:"saveStandards", pin: ADMIN_PIN, items: stdItems})
+      body: JSON.stringify({mode:"saveStandards", pin: ADMIN_PIN, items: stdItems.map(it=>({
+        site:   String(it.site||"").trim(),
+        std:    Number(it.std)||0,
+        status: String(it.status||"").trim()
+      }))})
     });
     // no-cors のため結果は読めない → 読み直して反映を確認する
     await loadStandards();
