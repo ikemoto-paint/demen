@@ -375,6 +375,17 @@
     background:rgba(0,0,0,.6);color:#fff;font-size:15px;line-height:22px;text-align:center;cursor:pointer;padding:0;
   }
   .photo-note{font-size:12px;color:var(--sub);margin-top:10px;line-height:1.5}
+  .photo-meta{background:var(--navy-soft);border-radius:10px;padding:10px;margin-bottom:12px}
+  .photo-meta-row{margin-bottom:8px}
+  .photo-meta-row label{font-size:12px;color:var(--sub);display:block;margin-bottom:4px}
+  .photo-meta-hint{font-size:11px;color:var(--sub);line-height:1.5}
+  .photo-only-btn{
+    width:100%;margin-top:12px;background:var(--navy);color:#fff;border:0;border-radius:10px;
+    padding:13px 0;font-size:15px;font-family:inherit;font-weight:700;cursor:pointer;
+    box-shadow:0 3px 10px rgba(21,42,82,.18);
+  }
+  .photo-only-btn:active{background:var(--navy-deep)}
+  .photo-only-btn:disabled{opacity:.5}
 </style>
 </head>
 <body>
@@ -412,14 +423,16 @@
   <!-- ★写真の添付エリア -->
   <div class="photo-box" id="photoBox">
     <div class="photo-head">現場写真の添付（任意）</div>
-    <div class="photo-site-row">
-      <label for="photoSite">保存先の現場</label>
-      <select id="photoSite"></select>
+    <div class="photo-meta">
+      <div class="photo-meta-row"><label>取引先名</label><div id="photoClientHost"></div></div>
+      <div class="photo-meta-row"><label>現場名</label><div id="photoSiteHost"></div></div>
+      <div class="photo-meta-hint" id="photoMetaHint">※ タスクカードの取引先・現場が自動で入ります。違う現場の写真なら候補から選び直してください。</div>
     </div>
     <button type="button" class="photo-add-btn" id="photoAddBtn">＋ 写真を追加（撮影・アルバム）</button>
     <input type="file" id="photoInput" accept="image/*" multiple style="display:none">
     <div class="photo-thumbs" id="photoThumbs"></div>
-    <div class="photo-note" id="photoNote">※ 送信すると、選んだ現場のフォルダに写真が保存されます。</div>
+    <button type="button" class="photo-only-btn" id="photoOnlyBtn">写真だけ送信</button>
+    <div class="photo-note" id="photoNote">※「写真だけ送信」は、取引先名・現場名だけで送れます（日報は送られません）。<br>※「日報を送信」で送ると、日報と写真が一緒に送られます。</div>
   </div>
 </div>
 
@@ -535,7 +548,7 @@
         <button type="button" class="photo-add-btn" id="admPhotoAddBtn">＋ 写真を追加（撮影・アルバム）</button>
         <input type="file" id="admPhotoInput" accept="image/*" multiple style="display:none">
         <div class="photo-thumbs" id="admPhotoThumbs"></div>
-        <div style="font-size:11px;color:var(--sub);margin-top:6px">※写真は「外注職人名」のフォルダに保存されます。</div>
+        <div style="font-size:11px;color:var(--sub);margin-top:6px">※写真は「取引先_現場名」フォルダの中の「送信日時_外注職人名」フォルダに保存されます。</div>
       </div>
 
       <button class="adm-send" id="admSend">対象外として送信</button>
@@ -900,7 +913,7 @@ function mountAutocomplete(host, cat, rowObj, field, placeholder, multiline){
   }
 
   input.addEventListener("focus", ()=> open(input.value));
-  input.addEventListener("input", ()=>{ rowObj[field]=input.value; autoGrow(); open(input.value); if(cat==="site") refreshPhotoSites(); });
+  input.addEventListener("input", ()=>{ rowObj[field]=input.value; autoGrow(); open(input.value); if((cat==="site"||cat==="client") && rowObj!==photoMeta) refreshPhotoSites(); });
   input.addEventListener("blur", ()=> setTimeout(()=>list.classList.remove("open"), 180));
 
   list.addEventListener("mousedown", e=>{
@@ -917,7 +930,7 @@ function mountAutocomplete(host, cat, rowObj, field, placeholder, multiline){
     if(it){
       e.preventDefault();
       const v = it.getAttribute("data-v");
-      input.value=v; rowObj[field]=v; list.classList.remove("open"); autoGrow(); updateSummary(); if(cat==="site") refreshPhotoSites();
+      input.value=v; rowObj[field]=v; list.classList.remove("open"); autoGrow(); updateSummary(); if((cat==="site"||cat==="client") && rowObj!==photoMeta) refreshPhotoSites();
     }
   });
 }
@@ -999,6 +1012,16 @@ sendBtn.addEventListener("click", ()=>{
     openModal("confirmModal");
     return;
   }
+  // 写真が付いているのに、写真の取引先・現場が空欄なら送らない
+  if(photoList.length > 0 && (!(photoMeta.client||"").trim() || !(photoMeta.site||"").trim())){
+    document.getElementById("confirmBody").innerHTML = `
+      <div class="warn-box">
+        写真が添付されていますが、写真欄の<b>取引先名・現場名</b>が未入力です。入力してから送信してください。
+      </div>`;
+    document.getElementById("confirmModal").classList.add("error-only");
+    openModal("confirmModal");
+    return;
+  }
   document.getElementById("confirmModal").classList.remove("error-only");
 
   // 7の倍数チェック（同一日・社員/外注区別・同名合計）
@@ -1037,27 +1060,47 @@ let photoList = [];   // {id, dataUrl(表示用), base64(送信用・ヘッダ�
 const PHOTO_MAX_EDGE = 1600;   // 長辺の最大px（これより大きい写真は縮小）
 const PHOTO_QUALITY  = 0.7;    // JPEG圧縮率
 
-// 入力中カードの現場名からプルダウンを作り直す
-function refreshPhotoSites(){
-  const sel = document.getElementById("photoSite");
-  if(!sel) return;
-  const prev = sel.value;
-  // 重複を除いた現場名リスト
-  const sites = [];
-  rows.forEach(r=>{
-    const s = (r.site||"").trim();
-    if(s && sites.indexOf(s) === -1) sites.push(s);
-  });
-  if(sites.length === 0){
-    sel.innerHTML = `<option value="">（現場名を入力してください）</option>`;
-    sel.value = "";
-    return;
-  }
-  sel.innerHTML = sites.map(s=>`<option value="${esc(s)}">${esc(s)}</option>`).join("");
-  // 以前の選択を維持。無ければ先頭（1つだけなら自動的に先頭）
-  if(prev && sites.indexOf(prev) !== -1) sel.value = prev;
-  else sel.value = sites[0];
+// ★写真の保存先（取引先名・現場名）
+//   auto=true の間は、タスクカード（現場名が入っている最初のカード）の値に自動で合わせる。
+//   写真欄で本人が入力・選択したら auto=false にして、以後は自動で書き換えない。
+let photoMeta = {client:"", site:"", auto:true};
+
+function mountPhotoAc(){
+  const ch = document.getElementById("photoClientHost");
+  const sh = document.getElementById("photoSiteHost");
+  if(!ch || !sh) return;
+  mountAutocomplete(ch, "client", photoMeta, "client", "取引先（候補から選択）", true);
+  mountAutocomplete(sh, "site",   photoMeta, "site",   "現場（候補から選択）",   true);
 }
+
+function resetPhotoMeta(){
+  photoMeta.client = ""; photoMeta.site = ""; photoMeta.auto = true;
+  mountPhotoAc();
+  refreshPhotoSites();
+}
+
+// タスクカードの取引先・現場を写真欄に反映（自動モードの間だけ）
+function refreshPhotoSites(){
+  if(!photoMeta.auto && ((photoMeta.client||"").trim() || (photoMeta.site||"").trim())) return;
+  const r = rows.find(x=> (x.site||"").trim());
+  const c = r ? (r.client||"").trim() : "";
+  const s = r ? (r.site||"").trim()   : "";
+  if(c === photoMeta.client && s === photoMeta.site) return;
+  photoMeta.client = c; photoMeta.site = s; photoMeta.auto = true;
+  mountPhotoAc();
+}
+
+// 写真欄で本人が入力・選択したら、自動反映を止める
+(function bindPhotoMetaManual(){
+  ["photoClientHost","photoSiteHost"].forEach(id=>{
+    const host = document.getElementById(id);
+    if(!host) return;
+    host.addEventListener("input", ()=>{ photoMeta.auto = false; });
+    host.addEventListener("mousedown", e=>{
+      if(e.target.closest(".ac-item") && !e.target.closest("[data-rm]")) photoMeta.auto = false;
+    });
+  });
+})();
 
 // 写真を1枚、canvasで縮小＆JPEG化して返す（Promise<{dataUrl, base64, mime}>）
 function compressImage(file){
@@ -1138,31 +1181,78 @@ document.getElementById("photoInput").addEventListener("change", async (ev)=>{
   renderPhotoThumbs();
 });
 
-// 写真をGASへ別送する（日報本体の送信後に呼ぶ）
-async function sendPhotos(site, date, operator){
-  if(photoList.length === 0) return;
-  if(!site){ toast("写真の保存先の現場が未選択のため、写真は送信されませんでした"); return; }
+// 写真をGASへ送る（共通）
+//   kind：「写真のみ」「日報と同時」「管理画面」
+//   保存先：demen写真 / 取引先_現場名 / 送信日時_入力者
+async function postPhotos(kind, client, site, date, operator, list){
   const payload = {
     mode: "savePhotos",
+    kind: kind,
+    client: client,
     site: site,
     date: date,
     operator: operator,
-    photos: photoList.map(p=>({ name:p.name, data:p.base64, mime:p.mime }))
+    photos: list.map(p=>({ name:p.name, data:p.base64, mime:p.mime }))
   };
+  await fetch(GAS_URL, {
+    method: "POST",
+    mode: "no-cors",
+    headers: {"Content-Type": "text/plain;charset=utf-8"},
+    body: JSON.stringify(payload)
+  });
+  // no-cors のため結果は読めない（届いたものとして扱う）
+}
+
+// 日報と一緒に写真を送る（日報本体の送信後に呼ぶ）
+async function sendPhotos(client, site, date, operator){
+  if(photoList.length === 0) return;
+  if(!site){ toast("写真の保存先の現場が未入力のため、写真は送信されませんでした"); return; }
   try{
-    await fetch(GAS_URL, {
-      method: "POST",
-      mode: "no-cors",
-      headers: {"Content-Type": "text/plain;charset=utf-8"},
-      body: JSON.stringify(payload)
-    });
-    // no-cors のため結果は読めない。写真リストはクリアする
+    await postPhotos("日報と同時", client, site, date, operator, photoList);
     photoList = [];
     renderPhotoThumbs();
   }catch(err){
     toast("写真の送信に失敗しました。通信環境を確認してください");
   }
 }
+
+// ★「写真だけ送信」ボタン
+document.getElementById("photoOnlyBtn").addEventListener("click", async ()=>{
+  const date = document.getElementById("workDate").value;
+  const client = (photoMeta.client||"").trim();
+  const site   = (photoMeta.site||"").trim();
+  const op     = (store.operator||"").trim();
+  if(photoList.length === 0){ toast("写真を追加してください"); return; }
+  if(!op){
+    toast("設定画面で入力者名を登録してください");
+    renderSettings(); openModal("settingsModal");
+    return;
+  }
+  const miss = [];
+  if(!date)   miss.push("作業日");
+  if(!client) miss.push("取引先名");
+  if(!site)   miss.push("現場名");
+  if(miss.length){ toast("未入力：" + miss.join("・")); return; }
+  if(!confirm(`写真 ${photoList.length} 枚を送信します。\n\n取引先：${client}\n現場：${site}\n\n日報は送信されません。よろしいですか？`)) return;
+
+  const btn = document.getElementById("photoOnlyBtn");
+  const org = btn.textContent;
+  btn.disabled = true; btn.textContent = "写真を送信中…";
+  try{
+    await postPhotos("写真のみ", client, site, date, op, photoList);
+    // 取引先・現場を候補に追加
+    pushHistory("client", client);
+    pushHistory("site", site);
+    saveStore();
+    photoList = [];
+    renderPhotoThumbs();
+    toast("写真を送信しました");
+  }catch(err){
+    toast("写真の送信に失敗しました。通信環境を確認して再送してください");
+  }finally{
+    btn.disabled = false; btn.textContent = org;
+  }
+});
 
 async function doSend(){
   // 履歴に蓄積
@@ -1219,8 +1309,8 @@ async function doSend(){
   btn.textContent = "送信中…";
 
   // 写真の保存先情報を、リセット前に取っておく
-  const photoSiteSel = document.getElementById("photoSite");
-  const photoSite = photoSiteSel ? (photoSiteSel.value||"").trim() : "";
+  const photoClient = (photoMeta.client||"").trim();
+  const photoSite = (photoMeta.site||"").trim();
   const photoOperator = store.operator || "";
   const hasPhotos = photoList.length > 0;
 
@@ -1238,14 +1328,17 @@ async function doSend(){
       btn.textContent = "写真を送信中…";
       // 日報本体の書き込みが先に確定するよう少し待つ（URL照合の取りこぼし防止）
       await new Promise(r=> setTimeout(r, 1500));
-      await sendPhotos(photoSite, date, photoOperator);
+      await sendPhotos(photoClient, photoSite, date, photoOperator);
+      pushHistory("client", photoClient);
+      pushHistory("site", photoSite);
+      saveStore();
       toast("送信しました（写真も保存しました）");
     }else{
       toast("送信しました");
     }
     rows = [newRow()];
     renderRows();
-    refreshPhotoSites();
+    resetPhotoMeta();
   }catch(err){
     toast("送信に失敗しました。通信環境を確認して再送してください");
   }finally{
@@ -1641,22 +1734,11 @@ document.getElementById("admPhotoInput").addEventListener("change", async (ev)=>
 });
 
 // 管理画面の写真をGASへ送る（外注職人名のフォルダに保存される）
-async function sendAdmPhotos(site, date, workerName){
+async function sendAdmPhotos(client, site, date, workerName){
   if(admPhotoList.length === 0) return;
-  const payload = {
-    mode: "savePhotos",
-    site: site,
-    date: date,
-    operator: workerName,   // ★外注職人名をフォルダ名に使う（案1-B）
-    photos: admPhotoList.map(p=>({ name:p.name, data:p.base64, mime:p.mime }))
-  };
   try{
-    await fetch(GAS_URL, {
-      method: "POST",
-      mode: "no-cors",
-      headers: {"Content-Type": "text/plain;charset=utf-8"},
-      body: JSON.stringify(payload)
-    });
+    // ★外注職人名をフォルダ名（送信日時_外注職人名）に使う
+    await postPhotos("管理画面", client, site, date, workerName, admPhotoList);
     admPhotoList = [];
     renderAdmPhotoThumbs();
   }catch(err){
@@ -1712,7 +1794,7 @@ document.getElementById("admSend").addEventListener("click", async ()=>{
       btn.textContent = "写真を送信中…";
       // 日報本体の書き込みが先に確定するよう少し待つ（URL照合の取りこぼし防止）
       await new Promise(r=> setTimeout(r, 1500));
-      await sendAdmPhotos(site, date, name);
+      await sendAdmPhotos(client, site, date, name);
       toast("対象外の外注を送信しました（写真も保存しました）");
     }else{
       toast("対象外の外注を送信しました");
@@ -1990,6 +2072,7 @@ function updateWarekiLabel(){
   wd.value = iso;
   updateWarekiLabel();
   rows = [newRow()];
+  mountPhotoAc();   // ★写真欄の取引先・現場の候補入力
   renderRows();
 })();
 </script>
