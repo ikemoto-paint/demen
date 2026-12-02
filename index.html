@@ -125,6 +125,7 @@
   .ac-item{padding:11px 12px;font-size:15px;cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:8px}
   .ac-item:active,.ac-item.hl{background:var(--navy-soft)}
   .ac-item .x{color:var(--sub);font-size:12px;padding:2px 6px;border:1px solid var(--line);border-radius:6px}
+  .ac-sep{padding:6px 12px;font-size:11px;font-weight:700;color:var(--navy);background:var(--navy-soft);letter-spacing:.04em;cursor:default}
 
   .num-field .stepper{display:flex;align-items:stretch;gap:0}
   .num-field .stepper button{
@@ -595,6 +596,8 @@ function loadStore(){
       ? d.staff
       : defaultData.staff.slice();   // 未登録なら初期4名を入れる
     d.history = Object.assign({client:[],site:[],casual:[],work1:[],work2:[],work3:[]}, d.history||{});
+    // ★現場名 → 取引先名 の紐づけ（無ければ空で用意）
+    d.siteClient = (d.siteClient && typeof d.siteClient === "object" && !Array.isArray(d.siteClient)) ? d.siteClient : {};
     // 取引先名が未登録なら初期値を入れる
     if(!(Array.isArray(d.history.client) && d.history.client.filter(s=>(s||"").trim()).length>0)){
       d.history.client = defaultData.history.client.slice();
@@ -625,6 +628,66 @@ function pushHistory(cat, val){
   if(i>-1) arr.splice(i,1);
   arr.unshift(val);
   if(arr.length>200) arr.pop();
+}
+
+/* ============================================================
+   ★取引先と現場の紐づけ（この端末の中に記録）
+   store.siteClient = { "現場名": ["取引先名", ...], ... }
+   ・日報／写真／管理画面の送信時に記録
+   ・候補マスタ（スプレッドシート）と、過去の日報データからも取り込む
+   ============================================================ */
+function normKey(s){ return String(s||"").replace(/\s+/g," ").trim(); }
+
+function linkSiteClient(client, site){
+  client = normKey(client); site = normKey(site);
+  if(!client || !site) return;
+  if(!store.siteClient) store.siteClient = {};
+  const arr = store.siteClient[site] || (store.siteClient[site] = []);
+  if(arr.indexOf(client) === -1) arr.push(client);
+}
+
+/* ============================================================
+   ★候補マスタの取り込み（アプリを開いたときに1回）
+   スプレッドシート「候補マスタ」の候補を、この端末の候補に足す。
+   ・この端末にある候補は消さない（足すだけ）
+   ・作業員が消した候補も、次に開いたときにまた足される
+   ・圏外などで読めないときは、何もしない（前回までの候補で動く）
+   ============================================================ */
+async function loadCandidates(){
+  if(!GAS_URL || GAS_URL.indexOf("script.google.com") === -1) return;
+  try{
+    const res = await fetch(GAS_URL + "?mode=candidates&t=" + Date.now());
+    const json = await res.json();
+    if(json.status !== "ok") return;
+    let staffChanged = false;
+    (json.items || []).forEach(it=>{
+      const v = String(it.value||"").trim();
+      if(!v) return;
+      if(it.cat === "staff"){                       // 社員（プルダウン）
+        if(store.staff.indexOf(v) === -1){ store.staff.push(v); staffChanged = true; }
+        return;
+      }
+      const arr = store.history[it.cat];
+      if(!arr) return;
+      if(arr.indexOf(v) === -1) arr.push(v);        // 末尾に足す（作業員がよく使う候補は上のまま）
+      if(it.cat === "site" && it.client) linkSiteClient(it.client, v);
+    });
+    (json.pairs || []).forEach(p=> linkSiteClient(p.client, p.site));   // 過去の日報の組み合わせ
+    saveStore();
+    if(staffChanged) refreshStaffSelects();
+  }catch(err){
+    // 読めなくても入力はできるので、何も表示しない
+  }
+}
+
+// 社員プルダウンだけを作り直す（入力中の内容は消さない）
+function refreshStaffSelects(){
+  rows.forEach(r=>{
+    if(r.kind !== "staff") return;
+    const host = document.querySelector(`[data-name="${r.id}"]`);
+    const sel = host && host.querySelector("select");
+    if(sel) sel.innerHTML = buildStaffSelect(r).replace(/^<select>/, "").replace(/<\/select>$/, "");
+  });
 }
 
 /* ============================================================
@@ -900,15 +963,42 @@ function mountAutocomplete(host, cat, rowObj, field, placeholder, multiline){
 
   function source(){ return store.history[cat] || []; }
 
-  function open(filter){
-    const q = (filter||"").trim();
-    const items = source().filter(v=> !q || v.includes(q)).slice(0,30);
-    if(items.length===0){ list.classList.remove("open"); list.innerHTML=""; return; }
-    list.innerHTML = items.map(v=>`
+  function itemHtml(v){
+    return `
       <div class="ac-item" data-v="${esc(v)}">
         <span>${esc(v)}</span>
         <span class="x" data-rm="${esc(v)}">削除</span>
-      </div>`).join("");
+      </div>`;
+  }
+
+  function open(filter){
+    const q = (filter||"").trim();
+    const all = source().filter(v=> !q || v.includes(q));
+
+    // ★現場名：取引先が入っていれば、その取引先の現場だけを出す
+    //   （どの取引先とも紐づいていない現場は「取引先未登録」として下に出す）
+    const c = (cat === "site") ? normKey(rowObj.client) : "";
+    if(c){
+      const map = store.siteClient || {};
+      const mine = [], none = [];
+      all.forEach(v=>{
+        const cs = map[normKey(v)];
+        if(!cs || cs.length === 0) none.push(v);
+        else if(cs.indexOf(c) > -1) mine.push(v);
+      });
+      const a = mine.slice(0,30);
+      const b = none.slice(0, Math.max(0, 30 - a.length));
+      if(a.length + b.length === 0){ list.classList.remove("open"); list.innerHTML=""; return; }
+      list.innerHTML =
+        (a.length ? `<div class="ac-sep">${esc(c)} の現場</div>` + a.map(itemHtml).join("") : "")
+        + (b.length ? `<div class="ac-sep">取引先未登録の現場</div>` + b.map(itemHtml).join("") : "");
+      list.classList.add("open");
+      return;
+    }
+
+    const items = all.slice(0,30);
+    if(items.length===0){ list.classList.remove("open"); list.innerHTML=""; return; }
+    list.innerHTML = items.map(itemHtml).join("");
     list.classList.add("open");
   }
 
@@ -917,6 +1007,7 @@ function mountAutocomplete(host, cat, rowObj, field, placeholder, multiline){
   input.addEventListener("blur", ()=> setTimeout(()=>list.classList.remove("open"), 180));
 
   list.addEventListener("mousedown", e=>{
+    if(e.target.closest(".ac-sep")){ e.preventDefault(); return; }   // 見出しを押しても閉じない
     const rm = e.target.closest("[data-rm]");
     if(rm){
       e.preventDefault();
@@ -1243,6 +1334,7 @@ document.getElementById("photoOnlyBtn").addEventListener("click", async ()=>{
     // 取引先・現場を候補に追加
     pushHistory("client", client);
     pushHistory("site", site);
+    linkSiteClient(client, site);   // ★取引先と現場の紐づけ
     saveStore();
     photoList = [];
     renderPhotoThumbs();
@@ -1261,6 +1353,7 @@ async function doSend(){
     if(r.kind==="casual") pushHistory("casual", r.name);
     pushHistory("client", r.client);
     pushHistory("site", r.site);
+    linkSiteClient(r.client, r.site);   // ★取引先と現場の紐づけ
     pushHistory("work1", r.w1);
     pushHistory("work2", r.w2);
     pushHistory("work3", r.w3);
@@ -1331,6 +1424,7 @@ async function doSend(){
       await sendPhotos(photoClient, photoSite, date, photoOperator);
       pushHistory("client", photoClient);
       pushHistory("site", photoSite);
+      linkSiteClient(photoClient, photoSite);   // ★取引先と現場の紐づけ
       saveStore();
       toast("送信しました（写真も保存しました）");
     }else{
@@ -1803,6 +1897,7 @@ document.getElementById("admSend").addEventListener("click", async ()=>{
     pushHistory("casual", name);
     pushHistory("client", client);
     pushHistory("site", site);
+    linkSiteClient(client, site);   // ★取引先と現場の紐づけ
     saveStore();
     ["admWork","admOt","admComment"].forEach(id=>{
       document.getElementById(id).value = "";
@@ -2074,6 +2169,7 @@ function updateWarekiLabel(){
   rows = [newRow()];
   mountPhotoAc();   // ★写真欄の取引先・現場の候補入力
   renderRows();
+  loadCandidates(); // ★候補マスタを読み込んで、この端末の候補に足す
 })();
 </script>
 </body>
