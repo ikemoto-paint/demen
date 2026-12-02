@@ -387,6 +387,25 @@
   }
   .photo-only-btn:active{background:var(--navy-deep)}
   .photo-only-btn:disabled{opacity:.5}
+
+  /* ★候補マスタの編集（管理画面） */
+  .cand-add{display:grid;grid-template-columns:1fr auto;gap:8px;padding:2px 0 8px}
+  .cand-add.site{grid-template-columns:1fr 1fr auto}
+  .cand-add input,.cand-row input{font-size:14px;padding:8px 10px}
+  .cand-add button{background:var(--accent);color:#fff;border:0;border-radius:9px;padding:0 14px;font-size:14px;font-weight:600;cursor:pointer;white-space:nowrap}
+  .cand-row{display:grid;grid-template-columns:1fr auto;gap:6px;align-items:center;padding:3px 0}
+  .cand-row.site{grid-template-columns:1fr 1fr auto}
+  .cand-row button{background:none;border:0;color:var(--danger);font-size:12px;cursor:pointer;padding:6px}
+  .cand-group{font-size:12px;font-weight:700;color:var(--navy);background:var(--navy-soft);border-radius:6px;padding:4px 8px;margin:8px 0 4px}
+  .cand-colhead{display:grid;grid-template-columns:1fr 1fr auto;gap:6px;font-size:11px;color:var(--sub);padding:0 2px}
+  .cand-colhead span:last-child{width:40px}
+  .recall-item{display:flex;align-items:center;gap:8px;padding:5px 0;border-top:1px solid var(--line);font-size:14px}
+  .recall-item:first-child{border-top:0}
+  .recall-item .rc-cat{font-size:11px;color:#fff;background:var(--sub);border-radius:20px;padding:1px 7px;white-space:nowrap}
+  .recall-item .rc-val{flex:1;min-width:0;word-break:break-all}
+  .recall-item .rc-date{font-size:11px;color:var(--sub);white-space:nowrap}
+  .recall-item button{background:none;border:1px solid var(--line);border-radius:7px;color:var(--ink);font-size:12px;cursor:pointer;padding:4px 8px;white-space:nowrap}
+  .recall-item.cancel .rc-val{text-decoration:line-through;color:var(--sub)}
 </style>
 </head>
 <body>
@@ -525,6 +544,19 @@
         <button id="addStd">追加</button>
       </div>
       <button class="admin-save" id="saveStd">標準値を保存</button>
+    </div>
+
+    <!-- ★候補マスタの編集 -->
+    <div class="set-section">
+      <h3>候補マスタの編集（各スマホに配る候補）</h3>
+      <div style="font-size:12px;color:var(--sub);margin-bottom:8px;line-height:1.6">
+        ここで登録した候補は、各スマホでアプリを開いたときに候補へ追加されます。<br>
+        候補を<b>削除・名前変更</b>して保存すると、元の名前は「回収中」になり、各スマホを次に開いたときにその候補が消えます。<br>
+        保存すると、スプレッドシートの「候補マスタ」を書き直します（直前の状態は「候補マスタ_前回」シートに残ります）。
+      </div>
+      <div id="candEditArea"><div class="empty">読み込み中…</div></div>
+      <datalist id="candClientDL"></datalist>
+      <button class="admin-save" id="saveCand" disabled>候補マスタを保存</button>
     </div>
 
     <div class="set-section adm-form">
@@ -673,6 +705,23 @@ async function loadCandidates(){
       if(it.cat === "site" && it.client) linkSiteClient(it.client, v);
     });
     (json.pairs || []).forEach(p=> linkSiteClient(p.client, p.site));   // 過去の日報の組み合わせ
+
+    // ★回収中の候補を、この端末の候補から消す
+    (json.removed || []).forEach(it=>{
+      const v = String(it.value||"").trim();
+      if(!v) return;
+      if(it.cat === "staff"){
+        const i = store.staff.indexOf(v);
+        if(i > -1){ store.staff.splice(i,1); staffChanged = true; }
+        return;
+      }
+      const arr = store.history[it.cat];
+      if(arr){
+        const i = arr.indexOf(v);
+        if(i > -1) arr.splice(i,1);
+      }
+      if(it.cat === "site" && store.siteClient) delete store.siteClient[normKey(v)];
+    });
     saveStore();
     if(staffChanged) refreshStaffSelects();
   }catch(err){
@@ -1621,6 +1670,7 @@ document.getElementById("pinOk").addEventListener("click", ()=>{
   fillAdmNinku();
   mountAdmAutocomplete();
   loadStandards();
+  loadCandEdit();   // ★候補マスタの編集欄を読み込む
 });
 
 // 管理画面の外注職人名・取引先名・現場名の値を保持するオブジェクト（候補入力の格納先）
@@ -1773,6 +1823,261 @@ document.getElementById("saveStd").addEventListener("click", async ()=>{
     toast("保存に失敗しました。通信環境を確認してください");
   }finally{
     btn.disabled = false; btn.textContent = "標準値を保存";
+  }
+});
+
+/* ============================================================
+   ★候補マスタの編集（管理画面）
+   ・読み込み：GAS mode=candidates（items / removed / unknownCount）
+   ・保存：GAS mode=saveCandidates（全部書き直し。GAS側で直前の状態を
+           「候補マスタ_前回」に残し、消えた候補を「候補回収」に登録）
+   ============================================================ */
+const CAND_ORDER = ["client","site","casual","staff","work1","work2","work3"];
+const CAND_LABELS = {
+  client:"取引先", site:"現場", casual:"外注職人", staff:"社員",
+  work1:"作業内容①（内外・面/階）", work2:"作業内容②（部位）", work3:"作業内容③（何をした）"
+};
+let candEdit = null;            // {items:{cat:[{value,client}]}, recall:[{cat,value,date,cancel}], unknown:n, origKeys:Set}
+const candOpen = new Set();     // 開いている区分（作り直しても開いたままにする）
+
+function candKey(cat, value){ return cat + "\u0001" + value; }
+
+async function loadCandEdit(){
+  const area = document.getElementById("candEditArea");
+  const saveBtn = document.getElementById("saveCand");
+  candEdit = null;
+  saveBtn.disabled = true;               // 読み込めていない間は保存させない（空で上書きしないため）
+  area.innerHTML = `<div class="empty">読み込み中…</div>`;
+  try{
+    const res = await fetch(GAS_URL + "?mode=candidates&t=" + Date.now());
+    const json = await res.json();
+    if(json.status !== "ok") throw new Error(json.message || "server error");
+    const items = {};
+    CAND_ORDER.forEach(c=> items[c] = []);
+    const origKeys = new Set();
+    (json.items || []).forEach(it=>{
+      if(!items[it.cat]) return;
+      const v = String(it.value||"").trim();
+      if(!v) return;
+      items[it.cat].push({value:v, client: it.cat==="site" ? String(it.client||"").trim() : ""});
+      origKeys.add(candKey(it.cat, v));
+    });
+    candEdit = {
+      items: items,
+      recall: (json.removed || []).map(r=>({cat:r.cat, value:String(r.value||""), date:String(r.date||""), cancel:false})),
+      unknown: Number(json.unknownCount)||0,
+      origKeys: origKeys
+    };
+    renderCandEdit();
+    saveBtn.disabled = false;
+  }catch(err){
+    area.innerHTML = `<div class="warn-box">候補マスタを取得できませんでした。通信環境を確認して、管理画面を開き直してください。</div>`;
+  }
+}
+
+function candRowHtml(cat, it, i){
+  if(cat === "site"){
+    return `<div class="cand-row site">
+      <input type="text" value="${esc(it.value)}" data-cv="${cat}" data-i="${i}" placeholder="現場名">
+      <input type="text" value="${esc(it.client)}" data-cc="${cat}" data-i="${i}" list="candClientDL" placeholder="取引先名">
+      <button type="button" data-cdel="${cat}" data-i="${i}">削除</button>
+    </div>`;
+  }
+  return `<div class="cand-row">
+      <input type="text" value="${esc(it.value)}" data-cv="${cat}" data-i="${i}">
+      <button type="button" data-cdel="${cat}" data-i="${i}">削除</button>
+    </div>`;
+}
+
+function renderCandEdit(){
+  const area = document.getElementById("candEditArea");
+  if(!candEdit) return;
+
+  // 取引先の入力候補（候補マスタの取引先＋この端末の取引先）
+  const dl = document.getElementById("candClientDL");
+  const cs = [];
+  candEdit.items.client.map(x=>x.value).concat(store.history.client||[]).forEach(v=>{
+    v = String(v||"").trim(); if(v && cs.indexOf(v)===-1) cs.push(v);
+  });
+  dl.innerHTML = cs.map(v=>`<option value="${esc(v)}"></option>`).join("");
+
+  let html = CAND_ORDER.map(cat=>{
+    const arr = candEdit.items[cat];
+    let list = "";
+    if(cat === "site"){
+      // 取引先ごとにまとめる（取引先なしは最後）
+      const groups = [];
+      arr.forEach((it,i)=>{
+        const k = it.client || "";
+        let g = groups.find(x=>x.k===k);
+        if(!g){ g = {k:k, rows:[]}; groups.push(g); }
+        g.rows.push(i);
+      });
+      groups.sort((a,b)=> (a.k==="") - (b.k===""));
+      list = (arr.length ? `<div class="cand-colhead"><span>現場名</span><span>取引先名</span><span></span></div>` : "")
+        + groups.map(g=>`<div class="cand-group">${g.k ? esc(g.k) : "取引先なし"}</div>`
+            + g.rows.map(i=> candRowHtml(cat, arr[i], i)).join("")).join("");
+    }else{
+      list = arr.map((it,i)=> candRowHtml(cat, it, i)).join("");
+    }
+    const add = (cat === "site")
+      ? `<div class="cand-add site">
+           <input type="text" class="cand-new" placeholder="現場名を追加">
+           <input type="text" class="cand-new-client" list="candClientDL" placeholder="取引先名">
+           <button type="button" data-cadd="${cat}">追加</button>
+         </div>`
+      : `<div class="cand-add">
+           <input type="text" class="cand-new" placeholder="${esc(CAND_LABELS[cat])}を追加">
+           <button type="button" data-cadd="${cat}">追加</button>
+         </div>`;
+    return `<details class="hist-cat" data-ccat="${cat}"${candOpen.has(cat)?" open":""}>
+      <summary>${esc(CAND_LABELS[cat])}<span>${arr.length}件</span></summary>
+      <div class="hist-body">
+        ${add}
+        ${list || `<div class="empty">登録はありません</div>`}
+      </div>
+    </details>`;
+  }).join("");
+
+  // 回収中の候補
+  const rc = candEdit.recall;
+  const activeRc = rc.filter(r=>!r.cancel).length;
+  html += `<details class="hist-cat" data-ccat="_recall"${candOpen.has("_recall")?" open":""}>
+      <summary>回収中の候補（各スマホから消す）<span>${activeRc}件</span></summary>
+      <div class="hist-body">
+        <div style="font-size:11px;color:var(--sub);margin-bottom:6px;line-height:1.5">各スマホを開いたときに、ここにある候補が消されます。回収をやめるときは「取消」を押して保存してください。</div>
+        ${rc.length ? rc.map((r,i)=>`
+          <div class="recall-item${r.cancel?" cancel":""}">
+            <span class="rc-cat">${esc((CAND_LABELS[r.cat]||r.cat).replace(/（.*）/,""))}</span>
+            <span class="rc-val">${esc(r.value)}</span>
+            ${r.date?`<span class="rc-date">${esc(r.date)}</span>`:""}
+            <button type="button" data-rc="${i}">${r.cancel?"戻す":"取消"}</button>
+          </div>`).join("") : `<div class="empty">回収中の候補はありません</div>`}
+      </div>
+    </details>`;
+
+  if(candEdit.unknown > 0){
+    html += `<div class="std-note">区分が読み取れない行が ${candEdit.unknown} 件あります（シートの下の方にそのまま残します）。スプレッドシートで区分を直してください。</div>`;
+  }
+  area.innerHTML = html;
+}
+
+/* 編集欄の操作（まとめて受け付ける） */
+(function bindCandEdit(){
+  const area = document.getElementById("candEditArea");
+
+  area.addEventListener("toggle", e=>{
+    const d = e.target.closest && e.target.closest("details[data-ccat]");
+    if(!d) return;
+    const c = d.getAttribute("data-ccat");
+    if(d.open) candOpen.add(c); else candOpen.delete(c);
+  }, true);
+
+  area.addEventListener("change", e=>{
+    if(!candEdit) return;
+    const t = e.target;
+    if(t.hasAttribute("data-cv")){
+      const cat = t.getAttribute("data-cv"), i = +t.getAttribute("data-i");
+      const v = t.value.trim();
+      if(!v){ candEdit.items[cat].splice(i,1); renderCandEdit(); return; }   // 空にしたら削除扱い
+      candEdit.items[cat][i].value = v;
+      if(cat === "client") renderCandEdit();   // 取引先名の入力候補を更新
+      return;
+    }
+    if(t.hasAttribute("data-cc")){
+      const i = +t.getAttribute("data-i");
+      candEdit.items.site[i].client = t.value.trim();
+      renderCandEdit();                         // 取引先ごとの並びを作り直す
+    }
+  });
+
+  area.addEventListener("click", e=>{
+    if(!candEdit) return;
+    const del = e.target.closest("[data-cdel]");
+    if(del){
+      candEdit.items[del.getAttribute("data-cdel")].splice(+del.getAttribute("data-i"),1);
+      renderCandEdit();
+      return;
+    }
+    const add = e.target.closest("[data-cadd]");
+    if(add){ candAdd(add.getAttribute("data-cadd"), add.closest(".cand-add")); return; }
+    const rc = e.target.closest("[data-rc]");
+    if(rc){
+      const r = candEdit.recall[+rc.getAttribute("data-rc")];
+      r.cancel = !r.cancel;
+      renderCandEdit();
+    }
+  });
+
+  area.addEventListener("keydown", e=>{
+    if(e.key === "Enter" && e.target.closest(".cand-add") && e.target.tagName === "INPUT"){
+      e.preventDefault();
+      const box = e.target.closest(".cand-add");
+      const b = box.querySelector("[data-cadd]");
+      if(b) candAdd(b.getAttribute("data-cadd"), box);
+    }
+  });
+})();
+
+function candAdd(cat, box){
+  const inp = box.querySelector(".cand-new");
+  const v = inp.value.trim();
+  if(!v){ inp.focus(); return; }
+  const client = (cat === "site") ? (box.querySelector(".cand-new-client").value||"").trim() : "";
+  const dup = candEdit.items[cat].some(it=> it.value === v && (cat !== "site" || it.client === client));
+  if(dup){ toast("すでに登録されています"); return; }
+  candEdit.items[cat].push({value:v, client:client});
+  candOpen.add(cat);
+  renderCandEdit();
+  toast("追加しました（保存するまで反映されません）");
+}
+
+document.getElementById("saveCand").addEventListener("click", async ()=>{
+  if(!candEdit){ toast("候補マスタを読み込めていないため保存できません"); return; }
+
+  // 送る内容をまとめる（同じものは1つに）
+  const items = [];
+  const seen = new Set();
+  const nowKeys = new Set();
+  CAND_ORDER.forEach(cat=>{
+    candEdit.items[cat].forEach(it=>{
+      const v = String(it.value||"").trim(); if(!v) return;
+      const c = cat === "site" ? String(it.client||"").trim() : "";
+      const k = candKey(cat, v) + "\u0001" + c;
+      if(seen.has(k)) return;
+      seen.add(k); nowKeys.add(candKey(cat, v));
+      items.push({cat:cat, value:v, client:c});
+    });
+  });
+  // 今回の保存で新たに「回収中」になる件数
+  let newRecall = 0;
+  candEdit.origKeys.forEach(k=>{ if(!nowKeys.has(k)) newRecall++; });
+  const cancel = candEdit.recall.filter(r=>r.cancel).map(r=>({cat:r.cat, value:r.value}));
+
+  let msg = `候補マスタを保存します（${items.length}件）。\nスプレッドシートの「候補マスタ」を書き直します。\n直前の状態は「候補マスタ_前回」シートに残ります。`;
+  if(newRecall > 0) msg += `\n\n削除・名前変更した ${newRecall} 件は「回収中」になり、各スマホから消えます。`;
+  if(cancel.length > 0) msg += `\n\n${cancel.length} 件の回収を取り消します。`;
+  if(items.length === 0) msg += `\n\n※候補が0件になります。本当によろしいですか？`;
+  if(!confirm(msg + "\n\nよろしいですか？")) return;
+
+  const btn = document.getElementById("saveCand");
+  btn.disabled = true; btn.textContent = "保存中…";
+  try{
+    await fetch(GAS_URL, {
+      method: "POST",
+      mode: "no-cors",
+      headers: {"Content-Type": "text/plain;charset=utf-8"},
+      body: JSON.stringify({mode:"saveCandidates", pin: ADMIN_PIN, items: items, cancelRecall: cancel})
+    });
+    // no-cors のため結果は読めない → 読み直して反映を確認する
+    await loadCandEdit();
+    await loadCandidates();   // この端末の候補にもすぐ反映
+    toast("候補マスタを保存しました（一覧に反映されているか確認してください）");
+  }catch(err){
+    toast("保存に失敗しました。通信環境を確認してください");
+  }finally{
+    btn.textContent = "候補マスタを保存";
+    btn.disabled = !candEdit;
   }
 });
 
