@@ -267,6 +267,28 @@
   .modal-actions button{flex:1;border-radius:10px;padding:13px;font-size:15px;font-weight:600;font-family:inherit;cursor:pointer;border:0}
   .btn-ghost{background:#fff;border:1px solid var(--line)!important;color:var(--ink)}
   #confirmModal.error-only #confirmSend{display:none}
+
+  /* ★送信結果の表示（OKを押すまで消えない） */
+  #resultModal{z-index:70;align-items:center}
+  .result-box{text-align:center;padding-top:6px}
+  .result-icon{
+    width:56px;height:56px;border-radius:50%;margin:0 auto 12px;
+    display:flex;align-items:center;justify-content:center;font-size:30px;font-weight:800;color:#fff;
+  }
+  .result-icon.ok{background:var(--ok)}
+  .result-icon.ng{background:var(--danger)}
+  .result-icon.warn{background:var(--accent)}
+  .result-title{font-size:18px;font-weight:800;margin-bottom:8px;line-height:1.5}
+  .result-title.ok{color:var(--ok)}
+  .result-title.ng{color:var(--danger)}
+  .result-title.warn{color:var(--accent-deep)}
+  .result-msg{font-size:15px;line-height:1.7;color:var(--ink);text-align:left;margin-bottom:4px}
+  .result-detail{font-size:11px;color:var(--sub);margin-top:8px;text-align:left;word-break:break-all}
+  .result-ok-btn{
+    width:100%;margin-top:14px;background:var(--navy);color:#fff;border:0;border-radius:10px;
+    padding:14px;font-size:16px;font-weight:700;font-family:inherit;cursor:pointer;
+  }
+  .result-ok-btn:active{background:var(--navy-deep)}
   .btn-primary{background:var(--accent);color:#fff}
 
   /* settings */
@@ -594,6 +616,19 @@
   <div class="modal">
     <h2>送信履歴：<span id="historyWho"></span><button class="close" data-close>×</button></h2>
     <div id="historyBody"></div>
+  </div>
+</div>
+
+<!-- ★送信結果モーダル（OKを押すまで消えない） -->
+<div class="modal-bg" id="resultModal">
+  <div class="modal center">
+    <div class="result-box">
+      <div class="result-icon" id="resultIcon"></div>
+      <div class="result-title" id="resultTitle"></div>
+      <div class="result-msg" id="resultMsg"></div>
+      <div class="result-detail" id="resultDetail"></div>
+    </div>
+    <button type="button" class="result-ok-btn" id="resultOk">OK</button>
   </div>
 </div>
 
@@ -1321,9 +1356,76 @@ document.getElementById("photoInput").addEventListener("change", async (ev)=>{
   renderPhotoThumbs();
 });
 
+/* ============================================================
+   ★送信の共通処理（Googleからの返事を読んで、成功／失敗を判定する）
+   戻り値：{ok:true, data}                         … 書き込み成功
+          {ok:false, reason:"timeout"}            … 時間切れ（届いたか不明）
+          {ok:false, reason:"network"}            … 電波なし等で届いていない
+          {ok:false, reason:"server", detail}     … 届いたが書き込みでエラー
+   ============================================================ */
+const SEND_TIMEOUT_MS = 90000;   // 90秒待っても返事が無ければ「確認できない」扱い
+
+async function postJson(payload){
+  const ctrl  = (typeof AbortController !== "undefined") ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(()=> ctrl.abort(), SEND_TIMEOUT_MS) : null;
+  let res;
+  try{
+    res = await fetch(GAS_URL, {
+      method: "POST",
+      headers: {"Content-Type": "text/plain;charset=utf-8"},   // この形式なら事前確認なしで送れて、返事も読める
+      body: JSON.stringify(payload),
+      signal: ctrl ? ctrl.signal : undefined
+    });
+  }catch(err){
+    if(timer) clearTimeout(timer);
+    if(err && err.name === "AbortError") return {ok:false, reason:"timeout"};
+    return {ok:false, reason:"network", detail:String(err && err.message || err)};
+  }
+  let json = null;
+  try{
+    json = await res.json();
+  }catch(err){
+    if(timer) clearTimeout(timer);
+    if(err && err.name === "AbortError") return {ok:false, reason:"timeout"};
+    return {ok:false, reason:"server", detail:"返事を読み取れませんでした（HTTP " + res.status + "）"};
+  }
+  if(timer) clearTimeout(timer);
+  if(json && json.status === "ok") return {ok:true, data:json};
+  return {ok:false, reason:"server", detail: (json && json.message) ? String(json.message) : "不明なエラー"};
+}
+
+/* ★送信結果の表示（OKを押すまで消えない）
+   type："ok"（緑）／"ng"（赤）／"warn"（オレンジ） */
+function showResult(type, title, msgHtml, detail){
+  const icon = document.getElementById("resultIcon");
+  icon.className = "result-icon " + type;
+  icon.textContent = (type === "ok") ? "✓" : (type === "ng" ? "×" : "!");
+  const t = document.getElementById("resultTitle");
+  t.className = "result-title " + type;
+  t.textContent = title;
+  document.getElementById("resultMsg").innerHTML = msgHtml || "";
+  document.getElementById("resultDetail").textContent = detail ? ("詳細：" + detail) : "";
+  document.getElementById("resultModal").classList.add("open");
+}
+function closeResult(){ document.getElementById("resultModal").classList.remove("open"); }
+document.getElementById("resultOk").addEventListener("click", closeResult);
+
+// 失敗時の共通メッセージ（理由ごと）
+function showFailResult(r, what){
+  if(r.reason === "timeout"){
+    showResult("warn", what + "が送信できたか確認できませんでした",
+      "通信に時間がかかったため、結果を確認できませんでした。<br><b>先に「履歴」で届いているか確認してから</b>、届いていなければ再度送信してください。<br>（そのまま送り直すと、二重に登録されることがあります）");
+  }else{
+    showResult("ng", what + "の送信ができませんでした",
+      "電波の良い場所で、再度送信してください。<br>入力した内容はそのまま残しています。",
+      r.reason === "server" ? r.detail : "");
+  }
+}
+
 // 写真をGASへ送る（共通）
 //   kind：「写真のみ」「日報と同時」「管理画面」
 //   保存先：demen写真 / 取引先_現場名 / 送信日時_入力者
+//   戻り値：postJson と同じ。成功時は data.saved（保存できた枚数）・data.total（送った枚数）
 async function postPhotos(kind, client, site, date, operator, list){
   const payload = {
     mode: "savePhotos",
@@ -1334,26 +1436,16 @@ async function postPhotos(kind, client, site, date, operator, list){
     operator: operator,
     photos: list.map(p=>({ name:p.name, data:p.base64, mime:p.mime }))
   };
-  await fetch(GAS_URL, {
-    method: "POST",
-    mode: "no-cors",
-    headers: {"Content-Type": "text/plain;charset=utf-8"},
-    body: JSON.stringify(payload)
-  });
-  // no-cors のため結果は読めない（届いたものとして扱う）
+  return await postJson(payload);
 }
 
-// 日報と一緒に写真を送る（日報本体の送信後に呼ぶ）
-async function sendPhotos(client, site, date, operator){
-  if(photoList.length === 0) return;
-  if(!site){ toast("写真の保存先の現場が未入力のため、写真は送信されませんでした"); return; }
-  try{
-    await postPhotos("日報と同時", client, site, date, operator, photoList);
-    photoList = [];
-    renderPhotoThumbs();
-  }catch(err){
-    toast("写真の送信に失敗しました。通信環境を確認してください");
-  }
+// 写真の結果を「全部保存」「一部だけ保存」「失敗」に分ける
+function photoOutcome(r, count){
+  if(!r.ok) return {state:"fail", r:r};
+  const saved = Number(r.data.saved);
+  const total = Number(r.data.total) || count;
+  if(!isNaN(saved) && saved < total) return {state:"partial", saved:saved, total:total};
+  return {state:"ok", saved: isNaN(saved) ? total : saved, total:total};
 }
 
 // ★「写真だけ送信」ボタン
@@ -1379,17 +1471,25 @@ document.getElementById("photoOnlyBtn").addEventListener("click", async ()=>{
   const org = btn.textContent;
   btn.disabled = true; btn.textContent = "写真を送信中…";
   try{
-    await postPhotos("写真のみ", client, site, date, op, photoList);
+    const count = photoList.length;
+    const o = photoOutcome(await postPhotos("写真のみ", client, site, date, op, photoList), count);
+    if(o.state === "fail"){
+      showFailResult(o.r, "写真");          // 写真は残したまま（そのまま再送できる）
+      return;
+    }
     // 取引先・現場を候補に追加
     pushHistory("client", client);
     pushHistory("site", site);
     linkSiteClient(client, site);   // ★取引先と現場の紐づけ
     saveStore();
+    if(o.state === "partial"){
+      showResult("warn", "一部の写真が保存できませんでした",
+        `写真 ${o.total} 枚のうち、<b>${o.saved} 枚</b>しか保存できませんでした。<br>写真は欄に残しています。保存できなかった写真だけを残して、もう一度「写真だけ送信」を押してください。`);
+      return;
+    }
     photoList = [];
     renderPhotoThumbs();
-    toast("写真を送信しました");
-  }catch(err){
-    toast("写真の送信に失敗しました。通信環境を確認して再送してください");
+    showResult("ok", "写真の送信が完了しました", `写真 ${o.saved} 枚を保存しました。`);
   }finally{
     btn.disabled = false; btn.textContent = org;
   }
@@ -1454,36 +1554,61 @@ async function doSend(){
   const photoClient = (photoMeta.client||"").trim();
   const photoSite = (photoMeta.site||"").trim();
   const photoOperator = store.operator || "";
-  const hasPhotos = photoList.length > 0;
+  const photoCount = photoList.length;
 
   try{
-    await fetch(GAS_URL, {
-      method: "POST",
-      mode: "no-cors",                       // GASのCORS制約を回避
-      headers: {"Content-Type": "text/plain;charset=utf-8"},
-      body: JSON.stringify(payload)
-    });
-    // no-cors ではレスポンス内容を読めないため、成功扱いとする
+    /* 1) 日報本体 */
+    const r1 = await postJson(payload);
+    if(!r1.ok){
+      showFailResult(r1, "日報");          // 入力内容・写真は残したまま
+      return;
+    }
 
-    // 写真があれば、日報本体の後に別送する
-    if(hasPhotos){
+    /* 2) 写真（あれば日報の後に別送） */
+    let po = null;
+    if(photoCount > 0){
       btn.textContent = "写真を送信中…";
       // 日報本体の書き込みが先に確定するよう少し待つ（URL照合の取りこぼし防止）
       await new Promise(r=> setTimeout(r, 1500));
-      await sendPhotos(photoClient, photoSite, date, photoOperator);
-      pushHistory("client", photoClient);
-      pushHistory("site", photoSite);
-      linkSiteClient(photoClient, photoSite);   // ★取引先と現場の紐づけ
-      saveStore();
-      toast("送信しました（写真も保存しました）");
-    }else{
-      toast("送信しました");
+      po = photoOutcome(await postPhotos("日報と同時", photoClient, photoSite, date, photoOperator, photoList), photoCount);
+      if(po.state !== "fail"){
+        pushHistory("client", photoClient);
+        pushHistory("site", photoSite);
+        linkSiteClient(photoClient, photoSite);   // ★取引先と現場の紐づけ
+        saveStore();
+      }
     }
+
+    /* 3) 日報は届いたので、入力欄は空に戻す（二重送信を防ぐ） */
     rows = [newRow()];
-    renderRows();
-    resetPhotoMeta();
-  }catch(err){
-    toast("送信に失敗しました。通信環境を確認して再送してください");
+    if(po && po.state !== "ok"){
+      // 写真が送れなかった／一部だけ → 写真と保存先は残して「写真だけ送信」で再送できるようにする
+      photoMeta.client = photoClient; photoMeta.site = photoSite; photoMeta.auto = false;
+      renderRows();
+      mountPhotoAc();
+    }else{
+      photoList = [];
+      renderPhotoThumbs();
+      renderRows();
+      resetPhotoMeta();
+    }
+
+    /* 4) 結果の表示 */
+    if(!po){
+      showResult("ok", "送信が完了しました", "日報を送信しました。");
+    }else if(po.state === "ok"){
+      showResult("ok", "日報と写真の送信が完了しました", `日報と、写真 ${po.saved} 枚を送信しました。`);
+    }else if(po.state === "partial"){
+      showResult("warn", "日報は送信できましたが、一部の写真が保存できませんでした",
+        `写真 ${po.total} 枚のうち、<b>${po.saved} 枚</b>しか保存できませんでした。<br>写真は欄に残しています。保存できなかった写真だけを残して、<b>「写真だけ送信」</b>で再送してください。<br>（「日報を送信」で送り直すと、日報が二重に登録されます）`);
+    }else if(po.r.reason === "timeout"){
+      showResult("warn", "日報は送信できましたが、写真が届いたか確認できませんでした",
+        `通信に時間がかかったため、写真の結果を確認できませんでした。<br>「履歴」の「📷 写真を見る」で確認し、届いていなければ<b>「写真だけ送信」</b>で再送してください。<br>（写真は欄に残しています）`);
+    }else{
+      showResult("warn", "日報は送信できましたが、写真は送信できませんでした",
+        `写真は欄に残しています。電波の良い場所で<b>「写真だけ送信」</b>を押して、写真だけ再送してください。<br>（「日報を送信」で送り直すと、日報が二重に登録されます）`,
+        po.r.reason === "server" ? po.r.detail : "");
+    }
   }finally{
     btn.disabled = false;
     btn.textContent = orgText;
@@ -2132,17 +2257,15 @@ document.getElementById("admPhotoInput").addEventListener("change", async (ev)=>
   renderAdmPhotoThumbs();
 });
 
-// 管理画面の写真をGASへ送る（外注職人名のフォルダに保存される）
-async function sendAdmPhotos(client, site, date, workerName){
-  if(admPhotoList.length === 0) return;
-  try{
-    // ★外注職人名をフォルダ名（送信日時_外注職人名）に使う
-    await postPhotos("管理画面", client, site, date, workerName, admPhotoList);
-    admPhotoList = [];
-    renderAdmPhotoThumbs();
-  }catch(err){
-    toast("写真の送信に失敗しました。通信環境を確認してください");
-  }
+/* 管理画面の写真が送れなかったとき：写真を通常画面の写真欄へ移す
+   （管理画面には「写真だけ送信」が無いため。外注の入力を二重に送らないように） */
+function moveAdmPhotosToMain(client, site){
+  photoList = photoList.concat(admPhotoList);
+  admPhotoList = [];
+  renderAdmPhotoThumbs();
+  renderPhotoThumbs();
+  photoMeta.client = client; photoMeta.site = site; photoMeta.auto = false;
+  mountPhotoAc();
 }
 
 /* --- 対象外の外注入力 --- */
@@ -2171,34 +2294,42 @@ document.getElementById("admSend").addEventListener("click", async ()=>{
   const btn = document.getElementById("admSend");
   btn.disabled = true; btn.textContent = "送信中…";
   try{
-    await fetch(GAS_URL, {
-      method: "POST",
-      mode: "no-cors",
-      headers: {"Content-Type": "text/plain;charset=utf-8"},
-      body: JSON.stringify({
-        mode: "adminReport",
-        pin: ADMIN_PIN,
-        operator: store.operator || "",
-        date: date,
-        week: week,
-        rows: [{
-          kindLabel: "外注", name: name, client: client, site: site,
-          w1: work, w2: "", w3: "",
-          ninku: ninku, ot: ot, garage: 0, toll: 0, comment: comment
-        }]
-      })
+    /* 1) 外注の入力（対象外） */
+    const r1 = await postJson({
+      mode: "adminReport",
+      pin: ADMIN_PIN,
+      operator: store.operator || "",
+      date: date,
+      week: week,
+      rows: [{
+        kindLabel: "外注", name: name, client: client, site: site,
+        w1: work, w2: "", w3: "",
+        ninku: ninku, ot: ot, garage: 0, toll: 0, comment: comment
+      }]
     });
-    // 写真があれば、日報本体の後に別送する（外注職人名のフォルダへ）
-    if(admPhotoList.length > 0){
+    if(!r1.ok){
+      showFailResult(r1, "外注の入力");   // 入力内容・写真は残したまま
+      return;
+    }
+
+    /* 2) 写真があれば、日報本体の後に別送する（外注職人名のフォルダへ） */
+    let po = null;
+    const admCount = admPhotoList.length;
+    if(admCount > 0){
       btn.textContent = "写真を送信中…";
       // 日報本体の書き込みが先に確定するよう少し待つ（URL照合の取りこぼし防止）
       await new Promise(r=> setTimeout(r, 1500));
-      await sendAdmPhotos(client, site, date, name);
-      toast("対象外の外注を送信しました（写真も保存しました）");
-    }else{
-      toast("対象外の外注を送信しました");
+      // ★外注職人名をフォルダ名（送信日時_外注職人名）に使う
+      po = photoOutcome(await postPhotos("管理画面", client, site, date, name, admPhotoList), admCount);
+      if(po.state === "ok"){
+        admPhotoList = [];
+        renderAdmPhotoThumbs();
+      }else{
+        moveAdmPhotosToMain(client, site);
+      }
     }
-    // 外注職人名・取引先名・現場名を履歴へ追加（次回から候補に出る）
+
+    /* 3) 外注職人名・取引先名・現場名を履歴へ追加（次回から候補に出る）／入力欄を空に戻す */
     pushHistory("casual", name);
     pushHistory("client", client);
     pushHistory("site", site);
@@ -2209,11 +2340,25 @@ document.getElementById("admSend").addEventListener("click", async ()=>{
     });
     document.getElementById("admNinku").value = "0";
     fillAdmNinku();
-    // 外注職人名・取引先名・現場名の候補入力欄をリセット
     admRow.name = ""; admRow.client = ""; admRow.site = "";
     mountAdmAutocomplete();
-  }catch(err){
-    toast("送信に失敗しました。通信環境を確認してください");
+
+    /* 4) 結果の表示 */
+    const moveMsg = `写真は<b>通常画面の写真欄</b>に移しました。管理画面を閉じて、<b>「写真だけ送信」</b>で再送してください。<br>（「対象外として送信」で送り直すと、外注の入力が二重に登録されます）`;
+    if(!po){
+      showResult("ok", "送信が完了しました", "対象外の外注を送信しました。");
+    }else if(po.state === "ok"){
+      showResult("ok", "送信が完了しました", `対象外の外注と、写真 ${po.saved} 枚を送信しました。`);
+    }else if(po.state === "partial"){
+      showResult("warn", "外注の入力は送信できましたが、一部の写真が保存できませんでした",
+        `写真 ${po.total} 枚のうち、<b>${po.saved} 枚</b>しか保存できませんでした。<br>保存できなかった写真だけを残して再送してください。<br>` + moveMsg);
+    }else if(po.r.reason === "timeout"){
+      showResult("warn", "外注の入力は送信できましたが、写真が届いたか確認できませんでした",
+        `Googleドライブの「demen写真」で届いているか確認し、届いていなければ再送してください。<br>` + moveMsg);
+    }else{
+      showResult("warn", "外注の入力は送信できましたが、写真は送信できませんでした",
+        moveMsg, po.r.reason === "server" ? po.r.detail : "");
+    }
   }finally{
     btn.disabled = false; btn.textContent = "対象外として送信";
   }
@@ -2386,7 +2531,11 @@ function closeModals(){
   if(wasSettings) renderRows();
 }
 document.querySelectorAll("[data-close]").forEach(b=> b.addEventListener("click", closeModals));
-document.querySelectorAll(".modal-bg").forEach(bg=> bg.addEventListener("click", e=>{ if(e.target===bg) closeModals(); }));
+document.querySelectorAll(".modal-bg").forEach(bg=> bg.addEventListener("click", e=>{
+  if(e.target!==bg) return;
+  if(bg.id === "resultModal"){ closeResult(); return; }   // 結果画面だけを閉じる（下の管理画面などは開いたまま）
+  closeModals();
+}));
 
 let toastTimer;
 function toast(msg){
